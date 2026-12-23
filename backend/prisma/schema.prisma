@@ -1,0 +1,240 @@
+// BloodBridge database schema.
+//
+// Local/demo: SQLite file (prisma/dev.db via DATABASE_URL="file:./dev.db").
+// Portable to Postgres: change `provider` to "postgresql", set a Postgres
+// DATABASE_URL, and optionally convert the String "enum-like" fields below
+// (role, bloodGroup, component, urgency, status, ...) to native Prisma enums.
+// SQLite has no native enums in Prisma, so those fields are Strings whose
+// allowed values are enforced by zod validation + constants in src/constants.ts:
+//   Role:          DONOR | PATIENT | HOSPITAL | BLOOD_BANK | ADMIN
+//   BloodGroup:    A+ | A- | B+ | B- | AB+ | AB- | O+ | O-
+//   Component:     WHOLE_BLOOD | RBC | PLASMA | PLATELETS
+//   Urgency:       LOW | MEDIUM | HIGH | CRITICAL
+//   RequestStatus: OPEN | MATCHED | FULFILLED | CANCELLED | EXPIRED
+//
+// DISCLAIMER: BloodBridge surfaces *potential* matches only. Compatibility,
+// eligibility and transfusion decisions must always be confirmed by qualified
+// clinical professionals and laboratory cross-matching.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id               String    @id @default(cuid())
+  name             String
+  email            String    @unique
+  phone            String
+  passwordHash     String
+  role             String // DONOR | PATIENT | HOSPITAL | BLOOD_BANK | ADMIN
+  bloodGroup       String?
+  city             String?
+  address          String?
+  lat              Float?
+  lng              Float?
+  dateOfBirth      DateTime?
+  weightKg         Float?
+  organizationName String?
+  verified         Boolean   @default(false)
+  available        Boolean   @default(true)
+  isActive         Boolean   @default(true)
+  lastDonationDate DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  refreshTokens       RefreshToken[]
+  passwordResetTokens PasswordResetToken[]
+  requests            BloodRequest[]       @relation("Requester")
+  matches             Match[]              @relation("MatchDonor")
+  responses           RequestResponse[]    @relation("ResponseDonor")
+  appointments        Appointment[]        @relation("AppointmentUser")
+  orgAppointments     Appointment[]        @relation("AppointmentOrg")
+  inventory           Inventory[]          @relation("InventoryOrg")
+  dispatches          Dispatch[]           @relation("DispatchOrg")
+  notifications       Notification[]
+  donationsAsDonor    Donation[]           @relation("DonationDonor")
+  donationsAsOrg      Donation[]           @relation("DonationOrg")
+  auditLogs           AuditLog[]           @relation("AuditActor")
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  revoked   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model BloodRequest {
+  id             String    @id @default(cuid())
+  requesterId    String
+  requester      User      @relation("Requester", fields: [requesterId], references: [id], onDelete: Cascade)
+  patientName    String
+  bloodGroup     String
+  component      String    @default("WHOLE_BLOOD")
+  unitsNeeded    Int
+  unitsFulfilled Int       @default(0)
+  urgency        String    @default("MEDIUM")
+  hospitalName   String
+  city           String
+  lat            Float?
+  lng            Float?
+  neededBy       DateTime
+  status         String    @default("OPEN") // OPEN | MATCHED | FULFILLED | CANCELLED | EXPIRED
+  notes          String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  matches    Match[]
+  responses  RequestResponse[]
+  dispatches Dispatch[]
+  donations  Donation[]
+
+  @@index([status])
+  @@index([bloodGroup])
+  @@index([requesterId])
+}
+
+model Match {
+  id         String       @id @default(cuid())
+  requestId  String
+  request    BloodRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  donorId    String
+  donor      User         @relation("MatchDonor", fields: [donorId], references: [id], onDelete: Cascade)
+  distanceKm Float?
+  score      Float
+  status     String       @default("POTENTIAL") // POTENTIAL | NOTIFIED | RESPONDED | DISMISSED
+  createdAt  DateTime     @default(now())
+
+  @@unique([requestId, donorId])
+  @@index([donorId])
+}
+
+model RequestResponse {
+  id        String       @id @default(cuid())
+  requestId String
+  request   BloodRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  donorId   String
+  donor     User         @relation("ResponseDonor", fields: [donorId], references: [id], onDelete: Cascade)
+  message   String?
+  status    String       @default("PENDING") // PENDING | ACCEPTED | REJECTED | COMPLETED
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  @@unique([requestId, donorId])
+  @@index([donorId])
+}
+
+model Appointment {
+  id             String   @id @default(cuid())
+  userId         String
+  user           User     @relation("AppointmentUser", fields: [userId], references: [id], onDelete: Cascade)
+  organizationId String
+  organization   User     @relation("AppointmentOrg", fields: [organizationId], references: [id], onDelete: Cascade)
+  date           DateTime
+  timeSlot       String
+  notes          String?
+  status         String   @default("PENDING") // PENDING | CONFIRMED | CANCELLED | COMPLETED | REJECTED
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([userId])
+  @@index([organizationId])
+}
+
+model Inventory {
+  id             String   @id @default(cuid())
+  organizationId String
+  organization   User     @relation("InventoryOrg", fields: [organizationId], references: [id], onDelete: Cascade)
+  bloodGroup     String
+  component      String   @default("WHOLE_BLOOD")
+  units          Int      @default(0)
+  expiryDate     DateTime
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([organizationId])
+  @@index([bloodGroup, component])
+  @@index([expiryDate])
+}
+
+model Dispatch {
+  id             String        @id @default(cuid())
+  organizationId String
+  organization   User          @relation("DispatchOrg", fields: [organizationId], references: [id], onDelete: Cascade)
+  requestId      String?
+  request        BloodRequest? @relation(fields: [requestId], references: [id], onDelete: SetNull)
+  bloodGroup     String
+  component      String
+  units          Int
+  createdAt      DateTime      @default(now())
+
+  @@index([organizationId])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  title     String
+  message   String
+  relatedId String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId, isRead])
+}
+
+model Donation {
+  id             String        @id @default(cuid())
+  donorId        String?
+  donor          User?         @relation("DonationDonor", fields: [donorId], references: [id], onDelete: SetNull)
+  organizationId String?
+  organization   User?         @relation("DonationOrg", fields: [organizationId], references: [id], onDelete: SetNull)
+  requestId      String?
+  request        BloodRequest? @relation(fields: [requestId], references: [id], onDelete: SetNull)
+  bloodGroup     String
+  component      String        @default("WHOLE_BLOOD")
+  units          Int           @default(1)
+  donatedAt      DateTime      @default(now())
+  createdAt      DateTime      @default(now())
+
+  @@index([donorId])
+  @@index([organizationId])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  actor     User?    @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  action    String
+  entity    String?
+  entityId  String?
+  details   String?
+  createdAt DateTime @default(now())
+
+  @@index([actorId])
+  @@index([action])
+}
